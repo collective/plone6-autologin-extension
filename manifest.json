@@ -1,6 +1,6 @@
 {
   "name": "Plone 6 autologin extension",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "manifest_version": 3,
   "icons": {
     "128": "logo128.png"
@@ -11,6 +11,6 @@
   "action": {
     "default_icon": "logo128.png"
   },
-  "permissions": ["activeTab", "cookies"],
+  "permissions": ["activeTab", "cookies", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"]
 }

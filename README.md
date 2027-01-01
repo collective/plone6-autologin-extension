@@ -6,11 +6,13 @@ This is a browser (Chrome) extension for fast (re)login in a Plone 6 (Volto) sit
 
 ## How it works
 
-It perfoms a API call to the current opened tab site (seamless mode `++api++` as backend) or if it fails, to the Plone site in the default location (`http://localhost:8080/Plone` also in seamless mode) using the default admin `user:password` pair.
+The extension logs in with the default credentials: `admin:admin`, and `admin:secret` for the acceptance (RobotFramework) testing server.
 
-If the above fails, it also tries the acceptance (RobotFramework) testing server setup (used in Cypress tests) using as backend: `http://localhost:55001/plone` using the robot server testing `user:password`.
+In an Aurora site, it sends them to the login form of the site that is open in the tab (`/login`, or `/fallback_login` if an add-on replaces the first). Aurora talks to its own backend and sets its own cookies, so this works for any host, backend and `COOKIE_SECRET`.
 
-Just click on the extension button (Volto logo icon). If the request goes well, and you get authenticated, the page will reload and you'll be authenticated in it.
+In a Volto site, it performs an API call to the site open in the tab (seamless mode `++api++` as backend) or if it fails, to the Plone site in the default location (`http://localhost:8080/Plone` also in seamless mode). If that fails too, it tries the acceptance testing server (used in the acceptance tests): `http://localhost:55001/plone`.
+
+Just click on the extension button (Volto logo icon). If the request goes well, and you get authenticated, the page will reload and you'll be authenticated in it. If not, the button shows a red `!`, and its tooltip says why.
 
 ## Installation
 
