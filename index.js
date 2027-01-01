@@ -1,42 +1,110 @@
-const AURORA_COOKIE_SECRET = "default"; // Set this to the same secret used by the server (React Router createCookie).
-const AURORA_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
-
-chrome.action.onClicked.addListener((tab) => {
-  login({
-    tab,
-    apiPath: `${getServerName(tab.url)}/api`,
-    dev: false,
+// The backends to try for a Volto site, in this order.
+const getVoltoBackends = (origin) => [
+  { apiPath: `${origin}/api`, dev: false, user: "admin", password: "admin" },
+  { apiPath: origin, dev: false, user: "admin", password: "admin" },
+  {
+    apiPath: "http://localhost:8080/Plone",
+    dev: true,
     user: "admin",
     password: "admin",
-  }).catch((error) => {
-    login({
-      tab,
-      apiPath: `${getServerName(tab.url)}`,
-      dev: false,
-      user: "admin",
-      password: "admin",
-    }).catch((error) => {
-      login({
-        tab,
-        apiPath: "http://localhost:8080/Plone",
-        dev: true,
-        user: "admin",
-        password: "admin",
-      }).catch((error) => {
-        login({
-          tab,
-          apiPath: "http://localhost:55001/plone",
-          dev: true,
-          user: "admin",
-          password: "secret",
-        });
-      });
-    });
-  });
+  },
+  {
+    apiPath: "http://localhost:55001/plone",
+    dev: true,
+    user: "admin",
+    password: "secret",
+  },
+];
+
+// The users to try in the login form of an Aurora site, in this order.
+const AURORA_USERS = [
+  { username: "admin", password: "admin" },
+  { username: "admin", password: "secret" }, // The acceptance test server
+];
+
+// An add-on can replace `/login`, and keep Aurora's own form in the other one.
+const AURORA_LOGIN_PATHS = ["/login", "/fallback_login"];
+
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    await clearFailure(tab);
+    if (!(await loginToAurora(tab))) {
+      await loginToVolto(tab);
+    }
+    await chrome.tabs.reload(tab.id);
+  } catch (error) {
+    console.error(error);
+    await showFailure(tab, error.message);
+  }
 });
 
-function login({ tab, apiPath, dev, user, password }) {
-  return fetch(`${apiPath}/++api++/@login`, {
+/**
+ * Logs in with the login form of the Aurora site in the tab. Aurora asks its
+ * own backend, and sets its own cookies.
+ *
+ * Returns false if the site in the tab is not an Aurora site.
+ */
+async function loginToAurora(tab) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    world: "MAIN",
+    func: submitAuroraLogin,
+    args: [AURORA_LOGIN_PATHS, AURORA_USERS],
+  });
+  if (result?.error) {
+    throw new Error(result.error);
+  }
+  return result?.isAurora === true;
+}
+
+// Runs in the page: it can't use anything from outside the function.
+async function submitAuroraLogin(paths, users) {
+  // Aurora is a React Router app, and Volto is not.
+  if (!window.__reactRouterContext) return { isAurora: false };
+
+  try {
+    for (const path of paths) {
+      for (const user of users) {
+        const response = await fetch(path, {
+          method: "POST",
+          body: new URLSearchParams(user),
+          redirect: "manual",
+        });
+        // Aurora redirects after a login, and shows the form again otherwise.
+        if (response.type === "opaqueredirect") {
+          // The form also redirects the users that are logged in already.
+          const form = await fetch(path, { redirect: "manual" });
+          return form.type === "opaqueredirect"
+            ? { isAurora: true }
+            : {
+                error:
+                  "The browser refused the cookies. Aurora in production needs HTTPS, or localhost",
+              };
+        }
+        // Not the form that we know
+        if (!response.ok) break;
+      }
+    }
+    return { error: "Aurora refused the login of the default users" };
+  } catch (error) {
+    return { error: `The login request failed: ${error.message}` };
+  }
+}
+
+async function loginToVolto(tab) {
+  const errors = [];
+  for (const backend of getVoltoBackends(new URL(tab.url).origin)) {
+    try {
+      return await loginToVoltoBackend(backend);
+    } catch (error) {
+      errors.push(`${backend.apiPath}: ${error.message}`);
+    }
+  }
+  throw new Error(`No backend accepted the login\n${errors.join("\n")}`);
+}
+
+async function loginToVoltoBackend({ apiPath, dev, user, password }) {
+  const response = await fetch(`${apiPath}/++api++/@login`, {
     cache: "no-cache",
     headers: {
       Accept: "application/json",
@@ -44,115 +112,40 @@ function login({ tab, apiPath, dev, user, password }) {
     },
     method: "POST",
     body: JSON.stringify({ login: user, password }),
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        const body = await response.text().catch(() => "");
-        throw new Error(
-          `Login failed (${response.status} ${response.statusText}) ${body}`
-        );
-      }
-      return response.json();
-    })
-    .then(async (data) => {
-      console.log(data);
-      if (!data?.token) {
-        throw new Error("Login response missing token");
-      }
+  });
+  if (!response.ok) {
+    throw new Error(`${response.status} ${response.statusText}`);
+  }
+  const data = await response.json();
+  if (!data?.token) {
+    throw new Error("Login response missing token");
+  }
 
-      const url = dev ? "http://localhost:3000/" : getServerName(apiPath);
-      const domain = dev ? "localhost" : undefined;
-
-      const authTokenCookie = {
-        url,
-        name: "auth_token",
-        path: "/",
-        value: data.token,
-        domain,
-      };
-
-      // The cookies of a login in Aurora: its version decides which ones it
-      // reads, and it ignores the others.
-      const session = crypto.randomUUID();
-      const auroraCookies = {
-        aurora_auth: { token: data.token, session },
-        aurora_auth_session: session,
-        // The only cookie, before Aurora renamed it
-        auth_seven: data.token,
-      };
-
-      await Promise.all([
-        setCookie(authTokenCookie),
-        ...Object.entries(auroraCookies).map(async ([name, value]) =>
-          setCookie({
-            url,
-            name,
-            path: "/",
-            value: await buildAuroraCookieValue(value, AURORA_COOKIE_SECRET),
-            httpOnly: true,
-            secure: !dev,
-            sameSite: "lax",
-            expirationDate:
-              Math.floor(Date.now() / 1000) + AURORA_COOKIE_MAX_AGE,
-            domain,
-          })
-        ),
-      ]);
-      chrome.tabs.reload(tab.id);
-    });
+  await chrome.cookies.set({
+    url: dev ? "http://localhost:3000/" : new URL(apiPath).origin,
+    name: "auth_token",
+    path: "/",
+    value: data.token,
+    domain: dev ? "localhost" : undefined,
+  });
 }
 
-function getHostName(url) {
-  const parsedURL = new URL(url);
-  return parsedURL.hostname;
+async function showFailure(tab, message) {
+  await chrome.action.setBadgeBackgroundColor({
+    tabId: tab.id,
+    color: "#c00000",
+  });
+  await chrome.action.setBadgeText({ tabId: tab.id, text: "!" });
+  await chrome.action.setTitle({
+    tabId: tab.id,
+    title: `Autologin failed. ${message}`,
+  });
 }
 
-function getServerName(url) {
-  const parsedURL = new URL(url);
-  return parsedURL.origin;
-}
-
-function encodeCookieData(value) {
-  return btoa(unescape(encodeURIComponent(JSON.stringify(value))));
-}
-
-async function signCookieValue(value, secret) {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    encoder.encode(value)
-  );
-  const signatureBytes = Array.from(new Uint8Array(signature));
-  const signatureBase64 = btoa(String.fromCharCode(...signatureBytes)).replace(
-    /=+$/,
-    ""
-  );
-  return `${value}.${signatureBase64}`;
-}
-
-async function buildAuroraCookieValue(value, secret) {
-  const encoded = encodeCookieData(value);
-  if (!secret) return encoded;
-  return signCookieValue(encoded, secret);
-}
-
-function setCookie(details) {
-  return new Promise((resolve, reject) => {
-    chrome.cookies.set(details, (cookie) => {
-      const error = chrome.runtime.lastError;
-      if (error) {
-        reject(error);
-      } else {
-        resolve(cookie);
-      }
-    });
+async function clearFailure(tab) {
+  await chrome.action.setBadgeText({ tabId: tab.id, text: "" });
+  await chrome.action.setTitle({
+    tabId: tab.id,
+    title: chrome.runtime.getManifest().name,
   });
 }
