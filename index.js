@@ -1,5 +1,5 @@
-const AUTH_SEVEN_SECRET = "default"; // Set this to the same secret used by the server (React Router createCookie).
-const AUTH_SEVEN_MAX_AGE = 30 * 24 * 60 * 60;
+const AURORA_COOKIE_SECRET = "default"; // Set this to the same secret used by the server (React Router createCookie).
+const AURORA_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 
 chrome.action.onClicked.addListener((tab) => {
   login({
@@ -71,25 +71,32 @@ function login({ tab, apiPath, dev, user, password }) {
         domain,
       };
 
-      const authSevenValue = await buildAuthSevenValue(
-        data.token,
-        AUTH_SEVEN_SECRET
-      );
-      const authSevenCookie = {
-        url,
-        name: "auth_seven",
-        path: "/",
-        value: authSevenValue,
-        httpOnly: true,
-        secure: !dev,
-        sameSite: "lax",
-        expirationDate: Math.floor(Date.now() / 1000) + AUTH_SEVEN_MAX_AGE,
-        domain,
+      // The cookies of a login in Aurora: its version decides which ones it
+      // reads, and it ignores the others.
+      const session = crypto.randomUUID();
+      const auroraCookies = {
+        aurora_auth: { token: data.token, session },
+        aurora_auth_session: session,
+        // The only cookie, before Aurora renamed it
+        auth_seven: data.token,
       };
 
       await Promise.all([
         setCookie(authTokenCookie),
-        setCookie(authSevenCookie),
+        ...Object.entries(auroraCookies).map(async ([name, value]) =>
+          setCookie({
+            url,
+            name,
+            path: "/",
+            value: await buildAuroraCookieValue(value, AURORA_COOKIE_SECRET),
+            httpOnly: true,
+            secure: !dev,
+            sameSite: "lax",
+            expirationDate:
+              Math.floor(Date.now() / 1000) + AURORA_COOKIE_MAX_AGE,
+            domain,
+          })
+        ),
       ]);
       chrome.tabs.reload(tab.id);
     });
@@ -131,7 +138,7 @@ async function signCookieValue(value, secret) {
   return `${value}.${signatureBase64}`;
 }
 
-async function buildAuthSevenValue(value, secret) {
+async function buildAuroraCookieValue(value, secret) {
   const encoded = encodeCookieData(value);
   if (!secret) return encoded;
   return signCookieValue(encoded, secret);
